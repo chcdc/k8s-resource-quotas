@@ -1,5 +1,5 @@
 BINARY_NAME=kubectl-resource-quota
-VERSION=v0.1.0
+VERSION?=$(shell git describe --tags --always --dirty)
 LDFLAGS=-ldflags "-X main.version=${VERSION}"
 
 .PHONY: build clean install test lint deps fmt staticcheck check

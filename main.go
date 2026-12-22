@@ -2,145 +2,233 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"math"
+	"os"
+	"strings"
+
 	"github.com/spf13/cobra"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/tools/clientcmd"
-	"k8s.io/client-go/util/homedir"
-	"log"
-	"path/filepath"
-	"strconv"
-	"strings"
+
+	"kubectl-resource-quota/internal/quota"
 )
 
-var (
-	ns     string
-	config string
+// version is set at build time through -ldflags "-X main.version=...".
+var version = "dev"
+
+const (
+	outputTable = "table"
+	outputJSON  = "json"
+
+	exitError         = 1
+	exitQuotaExceeded = 2
 )
+
+type options struct {
+	namespaces    string
+	allNamespaces bool
+	kubeconfig    string
+	kubeContext   string
+	output        string
+	failAbove     float64
+}
+
+// thresholdError means that every quota was read and at least one resource is
+// above --fail-above.
+type thresholdError struct {
+	limit    float64
+	exceeded []string
+}
+
+func (e *thresholdError) Error() string {
+	return fmt.Sprintf("usage above %g%%:\n  %s", e.limit, strings.Join(e.exceeded, "\n  "))
+}
 
 func main() {
-	var rootCmd = &cobra.Command{
+	if err := newRootCmd().Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(exitCode(err))
+	}
+}
+
+// exitCode returns exitQuotaExceeded only for a plain thresholdError. Joined
+// with a read failure the check is incomplete, so exitError wins.
+func exitCode(err error) int {
+	if _, ok := err.(*thresholdError); ok { //nolint:errorlint // joined errors must not match
+		return exitQuotaExceeded
+	}
+
+	return exitError
+}
+
+func newRootCmd() *cobra.Command {
+	var opts options
+
+	cmd := &cobra.Command{
 		Use:   "kubectl-resource-quota",
 		Short: "View resource quotas for Kubernetes namespaces",
-		Long:  `A kubectl plugin to display resource quota information in a formatted table with usage percentages.`,
-		RunE:  run,
-	}
+		Long: `A kubectl plugin that shows resource quota usage per namespace, with percentages.
 
-	rootCmd.Flags().StringVarP(&ns, "namespaces", "n", "", "Namespace(s) to check quotas for. Use comma-separated for multiple: ns1,ns2,ns3 (required)")
-	rootCmd.Flags().StringVar(&config, "kubeconfig", "", "Path to kubeconfig file")
-	rootCmd.MarkFlagRequired("namespaces")
-
-	if err := rootCmd.Execute(); err != nil {
-		log.Fatal("Error:", err)
-	}
-}
-
-func setupKubernetesClient(configPath string) (*kubernetes.Clientset, error) {
-	var kubeConfig string
-	if configPath != "" {
-		kubeConfig = configPath
-	} else if home := homedir.HomeDir(); home != "" {
-		kubeConfig = filepath.Join(home, ".kube", "config")
-	}
-
-	clientConfig, err := clientcmd.BuildConfigFromFlags("", kubeConfig)
-	if err != nil {
-		return nil, fmt.Errorf("error on load Kubeconfig file: %w", err)
-	}
-
-	client, err := kubernetes.NewForConfig(clientConfig)
-	if err != nil {
-		return nil, fmt.Errorf("error on create Kubernets Client: %w", err)
-	}
-
-	return client, nil
-}
-
-func run(cmd *cobra.Command, args []string) error {
-	nsList := strings.Split(ns, ",")
-	var emptyNs []string
-
-	client, err := setupKubernetesClient(config)
-	if err != nil {
-		return err
-	}
-
-	for _, namespace := range nsList {
-		namespace = strings.TrimSpace(namespace)
-		if namespace == "" {
-			continue
-		}
-
-		fmt.Printf("Checking namespace: %s\n", namespace)
-
-		quotaList, err := client.CoreV1().ResourceQuotas(namespace).List(context.TODO(), metav1.ListOptions{})
-		if err != nil {
-			fmt.Printf("ERROR getting quotas for %s: %v\n", namespace, err)
-			continue
-		}
-
-		if len(quotaList.Items) == 0 {
-			emptyNs = append(emptyNs, namespace)
-			fmt.Printf("No quotas found in %s\n", namespace)
-			continue
-		}
-
-		for _, quota := range quotaList.Items {
-			// print header
-			fmt.Println("==========================================")
-			fmt.Printf("Name:\t\t%s\n", quota.Name)
-			fmt.Printf("Namespace:\t%s\n", quota.Namespace)
-			fmt.Println("==========================================")
-			fmt.Printf("Resource\t\tUsed\t\tHard\t\tPercentage\n")
-			fmt.Printf("--------\t\t----\t\t----\t\t----------\n")
-
-			for resourceName, hardLimit := range quota.Status.Hard {
-				used := quota.Status.Used[resourceName]
-
-				usedStr := used.String()
-				hardStr := hardLimit.String()
-
-				var percentage float64
-				if !hardLimit.IsZero() {
-					usedVal := used.AsApproximateFloat64()
-					hardVal := hardLimit.AsApproximateFloat64()
-					if hardVal > 0 {
-						percentage = (usedVal / hardVal) * 100
-					}
-				}
-
-				if strings.HasSuffix(usedStr, "Ki") || strings.HasSuffix(usedStr, "Mi") || strings.HasSuffix(usedStr, "Gi") {
-				} else {
-					if val, err := strconv.ParseInt(usedStr, 10, 64); err == nil && val > 1024 {
-						if val >= 1024*1024*1024 {
-							usedStr = fmt.Sprintf("%.2fGi", float64(val)/(1024*1024*1024))
-						} else if val >= 1024*1024 {
-							usedStr = fmt.Sprintf("%.2fMi", float64(val)/(1024*1024))
-						}
-					}
-				}
-
-				if strings.HasSuffix(hardStr, "Ki") || strings.HasSuffix(hardStr, "Mi") || strings.HasSuffix(hardStr, "Gi") {
-				} else {
-					if val, err := strconv.ParseInt(hardStr, 10, 64); err == nil && val > 1024 {
-						if val >= 1024*1024*1024 {
-							hardStr = fmt.Sprintf("%.2fGi", float64(val)/(1024*1024*1024))
-						} else if val >= 1024*1024 {
-							hardStr = fmt.Sprintf("%.2fMi", float64(val)/(1024*1024))
-						}
-					}
-				}
-
-				fmt.Printf("%s\t\t%s\t\t%s\t\t%.1f%%\n", string(resourceName), usedStr, hardStr, percentage)
+Exit codes:
+  0  all quotas were read and none is above --fail-above
+  1  invalid usage, or a namespace could not be read
+  2  at least one resource is above --fail-above`,
+		Example: `  kubectl resource quota -n team-a,team-b
+  kubectl resource quota -A -o json
+  kubectl resource quota -n prod --fail-above 85`,
+		Version: version,
+		// kubectl maps dashes in the binary name to subcommands.
+		Annotations:   map[string]string{cobra.CommandDisplayNameAnnotation: "kubectl resource quota"},
+		Args:          cobra.NoArgs,
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if opts.output != outputTable && opts.output != outputJSON {
+				return fmt.Errorf("invalid --output %q: use %s or %s", opts.output, outputTable, outputJSON)
 			}
-			fmt.Println()
+
+			checkThreshold := cmd.Flags().Changed("fail-above")
+			if checkThreshold && (math.IsNaN(opts.failAbove) || opts.failAbove < 0) {
+				return fmt.Errorf("invalid --fail-above %g: use a percentage of 0 or more", opts.failAbove)
+			}
+
+			namespaces := []string{metav1.NamespaceAll}
+			if !opts.allNamespaces {
+				var err error
+				if namespaces, err = parseNamespaces(opts.namespaces); err != nil {
+					return err
+				}
+			}
+
+			client, err := newClient(opts.kubeconfig, opts.kubeContext)
+			if err != nil {
+				return err
+			}
+
+			reports, empty, err := collect(cmd.Context(), client, namespaces)
+			if writeErr := write(cmd.OutOrStdout(), cmd.ErrOrStderr(), opts.output, reports, empty); writeErr != nil {
+				return errors.Join(err, fmt.Errorf("writing output: %w", writeErr))
+			}
+
+			if checkThreshold {
+				if exceeded := findExceeded(reports, opts.failAbove); len(exceeded) > 0 {
+					thresholdErr := &thresholdError{limit: opts.failAbove, exceeded: exceeded}
+					if err == nil {
+						return thresholdErr
+					}
+					return errors.Join(err, thresholdErr)
+				}
+			}
+
+			return err
+		},
+	}
+
+	cmd.Flags().StringVarP(&opts.namespaces, "namespaces", "n", "", "Comma-separated namespaces to check: ns1,ns2,ns3")
+	cmd.Flags().BoolVarP(&opts.allNamespaces, "all-namespaces", "A", false, "Check every namespace")
+	cmd.Flags().StringVarP(&opts.output, "output", "o", outputTable, "Output format: table or json")
+	cmd.Flags().Float64Var(&opts.failAbove, "fail-above", 0, "Exit with code 2 if any resource is above this percentage")
+	cmd.Flags().StringVar(&opts.kubeconfig, "kubeconfig", "", "Path to the kubeconfig file (default: $KUBECONFIG, then ~/.kube/config)")
+	cmd.Flags().StringVar(&opts.kubeContext, "context", "", "Kubeconfig context to use (default: current context)")
+	cmd.MarkFlagsOneRequired("namespaces", "all-namespaces")
+	cmd.MarkFlagsMutuallyExclusive("namespaces", "all-namespaces")
+
+	return cmd
+}
+
+func parseNamespaces(value string) ([]string, error) {
+	var namespaces []string
+	for _, namespace := range strings.Split(value, ",") {
+		if namespace = strings.TrimSpace(namespace); namespace != "" {
+			namespaces = append(namespaces, namespace)
 		}
 	}
 
-	if len(emptyNs) > 0 {
-		fmt.Printf("Namespaces with no quotas: %s\n", strings.Join(emptyNs, ", "))
+	if len(namespaces) == 0 {
+		return nil, errors.New("no namespace given in --namespaces")
+	}
+
+	return namespaces, nil
+}
+
+// collect reads the quotas of every namespace and also returns the namespaces
+// without any. A failing namespace does not stop the others; all failures are
+// returned together, next to the reports that could be read.
+func collect(ctx context.Context, client kubernetes.Interface, namespaces []string) ([]quota.Report, []string, error) {
+	var (
+		reports []quota.Report
+		empty   []string
+		errs    []error
+	)
+
+	for _, namespace := range namespaces {
+		list, err := client.CoreV1().ResourceQuotas(namespace).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("listing quotas in %s: %w", describeNamespace(namespace), err))
+			continue
+		}
+
+		if len(list.Items) == 0 {
+			empty = append(empty, namespace)
+		}
+		for i := range list.Items {
+			reports = append(reports, quota.NewReport(&list.Items[i]))
+		}
+	}
+
+	return reports, empty, errors.Join(errs...)
+}
+
+// write prints the reports to out. Notices about empty namespaces go to errOut,
+// so that JSON on stdout stays valid.
+func write(out, errOut io.Writer, format string, reports []quota.Report, empty []string) error {
+	if format == outputJSON {
+		if err := quota.WriteJSON(out, reports); err != nil {
+			return err
+		}
+	} else {
+		for _, report := range reports {
+			if err := quota.WriteTable(out, report); err != nil {
+				return err
+			}
+		}
+	}
+
+	for _, namespace := range empty {
+		if _, err := fmt.Fprintf(errOut, "No quotas found in %s\n", describeNamespace(namespace)); err != nil {
+			return err
+		}
 	}
 
 	return nil
+}
+
+// findExceeded describes every usage above the limit. Using a resource whose
+// hard limit is zero always counts as above.
+func findExceeded(reports []quota.Report, limit float64) []string {
+	var exceeded []string
+	for _, report := range reports {
+		for _, usage := range report.Usages {
+			percentage, ok := usage.Percentage()
+			if ok && percentage <= limit {
+				continue
+			}
+
+			exceeded = append(exceeded, fmt.Sprintf("%s/%s %s: %s",
+				report.Namespace, report.Name, usage.Resource, quota.FormatPercentage(usage)))
+		}
+	}
+
+	return exceeded
+}
+
+func describeNamespace(namespace string) string {
+	if namespace == metav1.NamespaceAll {
+		return "any namespace"
+	}
+
+	return fmt.Sprintf("namespace %q", namespace)
 }

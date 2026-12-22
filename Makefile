@@ -1,17 +1,18 @@
 BINARY_NAME=kubectl-resource_quota
 VERSION?=$(shell git describe --tags --always --dirty)
 LDFLAGS=-ldflags "-X main.version=${VERSION}"
+PLATFORMS=linux-amd64 darwin-amd64 darwin-arm64 windows-amd64
 
-.PHONY: build clean install test lint deps fmt staticcheck check
+.PHONY: build build-all clean install test lint deps fmt staticcheck check
 
 build:
 	go build -v ${LDFLAGS} -o ${BINARY_NAME} .
 
-build-all:
-	GOOS=linux GOARCH=amd64 go build ${LDFLAGS} -o ${BINARY_NAME}-linux-amd64 .
-	GOOS=darwin GOARCH=amd64 go build ${LDFLAGS} -o ${BINARY_NAME}-darwin-amd64 .
-	GOOS=darwin GOARCH=arm64 go build ${LDFLAGS} -o ${BINARY_NAME}-darwin-arm64 .
-	GOOS=windows GOARCH=amd64 go build ${LDFLAGS} -o ${BINARY_NAME}-windows-amd64.exe .
+build-all: $(addprefix build-,${PLATFORMS})
+
+# build-<os>-<arch>, for example build-linux-amd64
+build-%:
+	GOOS=$(word 1,$(subst -, ,$*)) GOARCH=$(word 2,$(subst -, ,$*)) go build ${LDFLAGS} -o ${BINARY_NAME}-$*$(if $(filter windows-%,$*),.exe) .
 
 install: build
 	cp ${BINARY_NAME} ${GOPATH}/bin/

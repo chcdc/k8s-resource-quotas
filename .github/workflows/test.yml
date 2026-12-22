@@ -6,40 +6,63 @@ on:
   pull_request:
     branches: [ main ]
 
+# A new push cancels the run it replaces.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
-    
+    - uses: actions/checkout@v7
+
     - name: Set up Go
-      uses: actions/setup-go@v4
+      uses: actions/setup-go@v7
       with:
         go-version-file: go.mod
-    
-    - name: Download dependencies
-      run: go mod download
-    
+
     - name: Verify dependencies
       run: go mod verify
-    
-    - name: Build
-      run: go build -v ./...
-    
-    - name: Run tests
-      run: go test -v ./...
-    
+
     - name: Run go vet
       run: go vet ./...
-    
-    - name: Install staticcheck
-      run: go install honnef.co/go/tools/cmd/staticcheck@latest
-    
+
+    - name: Run tests
+      run: go test -v ./...
+
     - name: Run staticcheck
-      run: staticcheck ./...
-    
-    - name: Build all platforms
-      run: make build-all
-    
+      run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+
+    - name: Build
+      run: make build-linux-amd64
+
     - name: Test help command
       run: ./kubectl-resource_quota-linux-amd64 --help
+
+  cross-build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ darwin-amd64, darwin-arm64, windows-amd64 ]
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Set up Go
+      uses: actions/setup-go@v7
+      with:
+        go-version-file: go.mod
+        # Its cache key ignores the target platform, so the jobs would share one.
+        cache: false
+
+    - name: Cache Go modules and build output
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: go-${{ matrix.platform }}-${{ hashFiles('go.mod', 'go.sum') }}
+
+    - name: Build
+      run: make build-${{ matrix.platform }}

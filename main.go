@@ -11,7 +11,6 @@ import (
 
 	"github.com/spf13/cobra"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
 
 	"kubectl-resource-quota/internal/quota"
 )
@@ -105,12 +104,12 @@ Exit codes:
 				}
 			}
 
-			client, err := newClient(opts.kubeconfig, opts.kubeContext)
+			lister, err := newLister(opts.kubeconfig, opts.kubeContext)
 			if err != nil {
 				return err
 			}
 
-			reports, empty, err := collect(cmd.Context(), client, namespaces)
+			reports, empty, err := collect(cmd.Context(), lister, namespaces)
 			if checkThreshold && !opts.allNamespaces {
 				// The API returns an empty list for a namespace that does not
 				// exist, so a typo would pass the check.
@@ -167,7 +166,7 @@ func parseNamespaces(value string) ([]string, error) {
 // collect reads the quotas of every namespace and also returns the namespaces
 // without any. A failing namespace does not stop the others; all failures are
 // returned together, next to the reports that could be read.
-func collect(ctx context.Context, client kubernetes.Interface, namespaces []string) ([]quota.Report, []string, error) {
+func collect(ctx context.Context, lister quotaLister, namespaces []string) ([]quota.Report, []string, error) {
 	var (
 		reports []quota.Report
 		empty   []string
@@ -175,17 +174,17 @@ func collect(ctx context.Context, client kubernetes.Interface, namespaces []stri
 	)
 
 	for _, namespace := range namespaces {
-		list, err := client.CoreV1().ResourceQuotas(namespace).List(ctx, metav1.ListOptions{})
+		items, err := lister.ListQuotas(ctx, namespace)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("listing quotas in %s: %w", describeNamespace(namespace), err))
 			continue
 		}
 
-		if len(list.Items) == 0 {
+		if len(items) == 0 {
 			empty = append(empty, namespace)
 		}
-		for i := range list.Items {
-			reports = append(reports, quota.NewReport(&list.Items[i]))
+		for i := range items {
+			reports = append(reports, quota.NewReport(&items[i]))
 		}
 	}
 

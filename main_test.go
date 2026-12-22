@@ -16,9 +16,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/kubernetes/fake"
-	k8stesting "k8s.io/client-go/testing"
 
 	"kubectl-resource-quota/internal/quota"
 )
@@ -37,16 +34,25 @@ func TestParseNamespaces(t *testing.T) {
 	}
 }
 
+type listerFunc func(namespace string) ([]corev1.ResourceQuota, error)
+
+func (f listerFunc) ListQuotas(_ context.Context, namespace string) ([]corev1.ResourceQuota, error) {
+	return f(namespace)
+}
+
 func TestCollectReportsFailuresAndContinues(t *testing.T) {
-	client := fake.NewClientset(&corev1.ResourceQuota{
-		ObjectMeta: metav1.ObjectMeta{Name: "compute", Namespace: "good"},
-	})
 	forbidden := errors.New("forbidden")
-	client.PrependReactor("list", "resourcequotas", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		return action.GetNamespace() == "bad", nil, forbidden
+	lister := listerFunc(func(namespace string) ([]corev1.ResourceQuota, error) {
+		switch namespace {
+		case "bad":
+			return nil, forbidden
+		case "good":
+			return []corev1.ResourceQuota{{ObjectMeta: metav1.ObjectMeta{Name: "compute", Namespace: "good"}}}, nil
+		}
+		return nil, nil
 	})
 
-	reports, empty, err := collect(context.Background(), client, []string{"bad", "good", "empty"})
+	reports, empty, err := collect(context.Background(), lister, []string{"bad", "good", "empty"})
 
 	if !errors.Is(err, forbidden) || !strings.Contains(err.Error(), `"bad"`) {
 		t.Errorf("collect() error = %v, want forbidden for namespace bad", err)

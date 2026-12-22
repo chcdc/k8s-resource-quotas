@@ -150,6 +150,8 @@ func TestCommandOutputAndExitCodes(t *testing.T) {
 	}{
 		{"all namespaces", []string{"-A"}, 0, 1},
 		{"no quotas", []string{"-n", "empty"}, 0, 0},
+		{"threshold without quota", []string{"-n", "empty", "--fail-above", "95"}, exitError, 0},
+		{"missing quota wins over threshold", []string{"-n", "empty,a", "--fail-above", "50"}, exitError, 1},
 		{"at the threshold", []string{"-A", "--fail-above", "90"}, 0, 1},
 		{"above the threshold", []string{"-A", "--fail-above", "89.9"}, exitQuotaExceeded, 1},
 		{"zero threshold", []string{"-A", "--fail-above", "0"}, exitQuotaExceeded, 1},

@@ -42,4 +42,4 @@ jobs:
       run: make build-all
     
     - name: Test help command
-      run: ./kubectl-resource-quota-linux-amd64 --help
+      run: ./kubectl-resource_quota-linux-amd64 --help

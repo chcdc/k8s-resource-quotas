@@ -1,4 +1,4 @@
-BINARY_NAME=kubectl-resource-quota
+BINARY_NAME=kubectl-resource_quota
 VERSION?=$(shell git describe --tags --always --dirty)
 LDFLAGS=-ldflags "-X main.version=${VERSION}"
 

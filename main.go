@@ -68,20 +68,22 @@ func newRootCmd() *cobra.Command {
 	var opts options
 
 	cmd := &cobra.Command{
-		Use:   "kubectl-resource-quota",
+		Use:   "kubectl-resource_quota",
 		Short: "View resource quotas for Kubernetes namespaces",
 		Long: `A kubectl plugin that shows resource quota usage per namespace, with percentages.
 
 Exit codes:
   0  all quotas were read and none is above --fail-above
-  1  invalid usage, or a namespace could not be read
+  1  invalid usage, a namespace could not be read, or --fail-above
+     found no quota in a namespace given in --namespaces
   2  at least one resource is above --fail-above`,
-		Example: `  kubectl resource quota -n team-a,team-b
-  kubectl resource quota -A -o json
-  kubectl resource quota -n prod --fail-above 85`,
+		Example: `  kubectl resource-quota -n team-a,team-b
+  kubectl resource-quota -A -o json
+  kubectl resource-quota -n prod --fail-above 85`,
 		Version: version,
-		// kubectl maps dashes in the binary name to subcommands.
-		Annotations:   map[string]string{cobra.CommandDisplayNameAnnotation: "kubectl resource quota"},
+		// kubectl splits plugin names on dashes, so the binary has an underscore
+		// and kubectl accepts it as a dash.
+		Annotations:   map[string]string{cobra.CommandDisplayNameAnnotation: "kubectl resource-quota"},
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
@@ -109,6 +111,14 @@ Exit codes:
 			}
 
 			reports, empty, err := collect(cmd.Context(), client, namespaces)
+			if checkThreshold && !opts.allNamespaces {
+				// The API returns an empty list for a namespace that does not
+				// exist, so a typo would pass the check.
+				for _, namespace := range empty {
+					err = errors.Join(err, fmt.Errorf("no quota to check in %s", describeNamespace(namespace)))
+				}
+				empty = nil
+			}
 			if writeErr := write(cmd.OutOrStdout(), cmd.ErrOrStderr(), opts.output, reports, empty); writeErr != nil {
 				return errors.Join(err, fmt.Errorf("writing output: %w", writeErr))
 			}

@@ -33,5 +33,5 @@ Thumbs.db
 *.tmp
 *.temp
 
-kubectl-resource-quota*
-!kubectl-resource-quota.yaml
+kubectl-resource_quota*
+!kubectl-resource_quota.yaml

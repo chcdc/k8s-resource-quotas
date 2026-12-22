@@ -20,17 +20,17 @@ import (
 	"kubectl-resource-quota/internal/quota"
 )
 
-func TestParseNamespaces(t *testing.T) {
-	got, err := parseNamespaces(" a, b,,c ")
+func TestParseList(t *testing.T) {
+	got, err := parseList("namespaces", " a, b,,c ")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"a", "b", "c"}; !slices.Equal(got, want) {
-		t.Errorf("parseNamespaces() = %v, want %v", got, want)
+		t.Errorf("parseList() = %v, want %v", got, want)
 	}
 
-	if _, err := parseNamespaces(" , "); err == nil {
-		t.Error("parseNamespaces() accepted a list without namespaces")
+	if _, err := parseList("namespaces", " , "); err == nil {
+		t.Error("parseList() accepted a list without items")
 	}
 }
 
@@ -79,7 +79,7 @@ clusters:
 users:
 - {name: user, user: {}}
 contexts:
-- {name: live, context: {cluster: live, user: user}}
+- {name: live, context: {cluster: live, user: user, namespace: a}}
 - {name: dead, context: {cluster: dead, user: user}}
 current-context: dead
 `
@@ -108,7 +108,9 @@ func TestCommandSelectsKubeconfigAndContext(t *testing.T) {
 		{"flag wins over KUBECONFIG", "/does/not/exist", []string{"-n", "a", "--context", "live", "--kubeconfig", path}, false},
 		{"API unreachable", path, []string{"-n", "a"}, true},
 		{"unknown context", path, []string{"-n", "a", "--context", "missing"}, true},
-		{"missing namespaces", path, nil, true},
+		{"namespace of the context", path, []string{"--context", "live"}, false},
+		{"empty namespaces", path, []string{"-n", "", "--context", "live"}, true},
+		{"empty resources", path, []string{"--resources", ",", "--context", "live"}, true},
 		{"namespaces with all-namespaces", path, []string{"-n", "a", "-A", "--context", "live"}, true},
 		{"invalid output", path, []string{"-A", "-o", "yaml", "--context", "live"}, true},
 		{"negative threshold", path, []string{"-A", "--fail-above=-1", "--context", "live"}, true},
@@ -163,6 +165,12 @@ func TestCommandOutputAndExitCodes(t *testing.T) {
 		{"pending quota without threshold", []string{"-n", "new"}, 0, 1},
 		{"pending quota with threshold", []string{"-n", "new", "--fail-above", "95"}, exitError, 1},
 		{"pending quota wins over threshold", []string{"-n", "new,a", "--fail-above", "50"}, exitError, 2},
+		{"context namespace", nil, 0, 1},
+		{"threshold ignores context namespace", []string{"--fail-above", "95"}, exitError, -1},
+		{"resource in the quota", []string{"-n", "a", "--resources", "pods", "--fail-above", "95"}, 0, 1},
+		{"resource above the threshold", []string{"-n", "a", "--resources", "pods", "--fail-above", "50"}, exitQuotaExceeded, 1},
+		{"unknown resource without threshold", []string{"-n", "a", "--resources", "podz"}, 0, 0},
+		{"unknown resource with threshold", []string{"-A", "--resources", "pods,podz", "--fail-above", "95"}, exitError, 1},
 		{"at the threshold", []string{"-A", "--fail-above", "90"}, 0, 1},
 		{"above the threshold", []string{"-A", "--fail-above", "89.9"}, exitQuotaExceeded, 1},
 		{"zero threshold", []string{"-A", "--fail-above", "0"}, exitQuotaExceeded, 1},
@@ -184,6 +192,13 @@ func TestCommandOutputAndExitCodes(t *testing.T) {
 			}
 			if code != tt.wantCode {
 				t.Errorf("exit code = %d, want %d", code, tt.wantCode)
+			}
+
+			if tt.wantItems < 0 { // Invalid usage prints nothing.
+				if out.Len() > 0 {
+					t.Errorf("stdout = %q, want nothing", out.String())
+				}
+				return
 			}
 
 			var got struct {
@@ -210,5 +225,37 @@ func TestFindExceededCountsZeroLimit(t *testing.T) {
 
 	if got, want := findExceeded(reports, 1000), []string{"a/q services: n/a"}; !slices.Equal(got, want) {
 		t.Errorf("findExceeded() = %v, want %v", got, want)
+	}
+}
+
+func TestSelectResources(t *testing.T) {
+	usage := func(name string) quota.Usage { return quota.Usage{Resource: corev1.ResourceName(name)} }
+	reports := []quota.Report{
+		{Name: "compute", Namespace: "a", Usages: []quota.Usage{usage("limits.memory"), usage("pods")}},
+		{Name: "objects", Namespace: "a", Usages: []quota.Usage{usage("secrets")}},
+		{Name: "new", Namespace: "b", Pending: []corev1.ResourceName{"pods", "secrets"}},
+		{Name: "objects", Namespace: "c", Usages: []quota.Usage{usage("secrets")}},
+	}
+
+	selected, unmatched := selectResources(reports, []string{"pods", "podz"}, true)
+
+	var got []string
+	for _, report := range selected {
+		for _, usage := range report.Usages {
+			got = append(got, report.Namespace+"/"+report.Name+" "+string(usage.Resource))
+		}
+		for _, name := range report.Pending {
+			got = append(got, report.Namespace+"/"+report.Name+" pending "+string(name))
+		}
+	}
+	if want := []string{"a/compute pods", "b/new pending pods"}; !slices.Equal(got, want) {
+		t.Errorf("selected = %q, want %q", got, want)
+	}
+	if len(unmatched) != 2 || !strings.Contains(unmatched[0], `"podz"`) || !strings.Contains(unmatched[1], `"c"`) {
+		t.Errorf("unmatched = %q, want resource podz and namespace c", unmatched)
+	}
+
+	if _, unmatched := selectResources(reports, []string{"pods"}, false); len(unmatched) != 0 {
+		t.Errorf("unmatched for all namespaces = %q, want none", unmatched)
 	}
 }

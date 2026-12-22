@@ -36,6 +36,7 @@ To build from source, run `make install` with the Go version in `go.mod`. It cop
 ## Usage
 
 ```bash
+kubectl resource-quota                           # namespace of the current context
 kubectl resource-quota -n team-a,team-b          # one or more namespaces
 kubectl resource-quota -A                        # every namespace
 kubectl resource-quota -n prod -o json           # JSON on stdout
@@ -44,10 +45,11 @@ kubectl resource-quota -n prod --fail-above 85   # exit 2 above 85%
 
 | Flag | Description |
 |---|---|
-| `-n`, `--namespaces` | Comma-separated namespaces |
+| `-n`, `--namespaces` | Comma-separated namespaces. Default: namespace of the context |
 | `-A`, `--all-namespaces` | Every namespace. Cannot be combined with `-n` |
+| `--resources` | Comma-separated resources to show and check, as named in the quota. Default: all |
 | `-o`, `--output` | `table` (default) or `json` |
-| `--fail-above` | Exit with code 2 if any resource is above this percentage |
+| `--fail-above` | Exit with code 2 if any resource is above this percentage. Needs `-n` or `-A` |
 | `--context` | Kubeconfig context |
 | `--kubeconfig` | Kubeconfig path. Default: `$KUBECONFIG`, then `~/.kube/config` |
 
@@ -56,16 +58,28 @@ kubectl resource-quota -n prod --fail-above 85   # exit 2 above 85%
 | Code | Meaning |
 |---|---|
 | 0 | All quotas were read and none is above `--fail-above` |
-| 1 | Invalid usage, a namespace could not be read, `--fail-above` found no quota in a namespace given in `-n`, or it found a quota whose usage is not computed yet |
+| 1 | Invalid usage, a namespace could not be read, or `--fail-above` could not check everything it was asked to |
 | 2 | At least one resource is above `--fail-above` |
 
 If both 1 and 2 apply, the exit code is 1, because the check is incomplete.
 
-The API returns an empty list for a namespace that does not exist. That is why `--fail-above` treats a missing quota as an error: a typo in the name would otherwise pass. This does not apply to `-A`.
+`--fail-above` exits 1 when:
 
-Kubernetes fills in the usage shortly after a quota is created or changed. Until then `--fail-above` exits 1, also with `-A`. Without the flag, the plugin prints a notice and exits 0.
+- a namespace given in `-n` has no quota. The API returns an empty list for a namespace that does not exist, so a typo would otherwise pass.
+- a resource given in `--resources` is not in any quota, or a namespace given in `-n` has none of them.
+- the usage of a quota is not computed yet. Kubernetes fills it in shortly after the quota is created or changed.
+
+Without `--fail-above`, these cases print a notice and exit 0.
 
 A resource with a hard limit of zero and something in use has no percentage. It shows as `n/a` (`null` in JSON) and always counts as above the limit.
+
+### Choosing resources
+
+Some limits are meant to be fully used, such as `services.loadbalancers: 1` with one load balancer. Name the resources to check, or that quota will always fail:
+
+```bash
+kubectl resource-quota -n prod --fail-above 85 --resources limits.memory,requests.cpu
+```
 
 ### JSON
 

@@ -23,23 +23,29 @@ type restLister struct {
 }
 
 // newLister follows kubectl's lookup order: the explicit path, then
-// $KUBECONFIG, then ~/.kube/config. An empty kubeContext means the current one.
+// $KUBECONFIG, then ~/.kube/config. An empty kubeContext means the current one. It also returns the
+// namespace set in the context, or "default".
 //
 // It registers only the core API. The full clientset in client-go/kubernetes
 // compiles every Kubernetes API group, which makes builds several times slower.
-func newLister(kubeconfig, kubeContext string) (quotaLister, error) {
+func newLister(kubeconfig, kubeContext string) (quotaLister, string, error) {
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	rules.ExplicitPath = kubeconfig
 	overrides := &clientcmd.ConfigOverrides{CurrentContext: kubeContext}
 
-	config, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, overrides).ClientConfig()
+	clientConfig := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, overrides)
+	config, err := clientConfig.ClientConfig()
 	if err != nil {
-		return nil, fmt.Errorf("loading kubeconfig: %w", err)
+		return nil, "", fmt.Errorf("loading kubeconfig: %w", err)
+	}
+	namespace, _, err := clientConfig.Namespace()
+	if err != nil {
+		return nil, "", fmt.Errorf("reading namespace from kubeconfig: %w", err)
 	}
 
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
-		return nil, fmt.Errorf("registering core API types: %w", err)
+		return nil, "", fmt.Errorf("registering core API types: %w", err)
 	}
 
 	config.GroupVersion = &corev1.SchemeGroupVersion
@@ -51,10 +57,10 @@ func newLister(kubeconfig, kubeContext string) (quotaLister, error) {
 
 	client, err := rest.RESTClientFor(config)
 	if err != nil {
-		return nil, fmt.Errorf("creating Kubernetes client: %w", err)
+		return nil, "", fmt.Errorf("creating Kubernetes client: %w", err)
 	}
 
-	return restLister{client: client}, nil
+	return restLister{client: client}, namespace, nil
 }
 
 func (l restLister) ListQuotas(ctx context.Context, namespace string) ([]corev1.ResourceQuota, error) {

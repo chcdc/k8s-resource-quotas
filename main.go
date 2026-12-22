@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -29,6 +30,7 @@ const (
 type options struct {
 	namespaces    string
 	allNamespaces bool
+	resources     string
 	kubeconfig    string
 	kubeContext   string
 	output        string
@@ -74,12 +76,12 @@ func newRootCmd() *cobra.Command {
 Exit codes:
   0  all quotas were read and none is above --fail-above
   1  invalid usage, a namespace could not be read, or --fail-above
-     found no quota in a namespace given in --namespaces, or a quota
-     whose usage is not computed yet
+     could not check everything it was asked to
   2  at least one resource is above --fail-above`,
 		Example: `  kubectl resource-quota -n team-a,team-b
   kubectl resource-quota -A -o json
-  kubectl resource-quota -n prod --fail-above 85`,
+  kubectl resource-quota -n prod --fail-above 85
+  kubectl resource-quota -n prod --fail-above 85 --resources limits.memory,requests.cpu`,
 		Version: version,
 		// kubectl splits plugin names on dashes, so the binary has an underscore
 		// and kubectl accepts it as a dash.
@@ -88,87 +90,166 @@ Exit codes:
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if opts.output != outputTable && opts.output != outputJSON {
-				return fmt.Errorf("invalid --output %q: use %s or %s", opts.output, outputTable, outputJSON)
-			}
-
-			checkThreshold := cmd.Flags().Changed("fail-above")
-			if checkThreshold && (math.IsNaN(opts.failAbove) || opts.failAbove < 0) {
-				return fmt.Errorf("invalid --fail-above %g: use a percentage of 0 or more", opts.failAbove)
-			}
-
-			namespaces := []string{metav1.NamespaceAll}
-			if !opts.allNamespaces {
-				var err error
-				if namespaces, err = parseNamespaces(opts.namespaces); err != nil {
-					return err
-				}
-			}
-
-			lister, err := newLister(opts.kubeconfig, opts.kubeContext)
-			if err != nil {
-				return err
-			}
-
-			reports, empty, err := collect(cmd.Context(), lister, namespaces)
-			if checkThreshold && !opts.allNamespaces {
-				// The API returns an empty list for a namespace that does not
-				// exist, so a typo would pass the check.
-				for _, namespace := range empty {
-					err = errors.Join(err, fmt.Errorf("no quota to check in %s", describeNamespace(namespace)))
-				}
-				empty = nil
-			}
-			pending := findPending(reports)
-			if checkThreshold {
-				for _, message := range pending {
-					err = errors.Join(err, errors.New(message))
-				}
-				pending = nil
-			}
-			if writeErr := write(cmd.OutOrStdout(), cmd.ErrOrStderr(), opts.output, reports, empty, pending); writeErr != nil {
-				return errors.Join(err, fmt.Errorf("writing output: %w", writeErr))
-			}
-
-			if checkThreshold {
-				if exceeded := findExceeded(reports, opts.failAbove); len(exceeded) > 0 {
-					thresholdErr := &thresholdError{limit: opts.failAbove, exceeded: exceeded}
-					if err == nil {
-						return thresholdErr
-					}
-					return errors.Join(err, thresholdErr)
-				}
-			}
-
-			return err
+			return execute(cmd, opts)
 		},
 	}
 
-	cmd.Flags().StringVarP(&opts.namespaces, "namespaces", "n", "", "Comma-separated namespaces to check: ns1,ns2,ns3")
+	cmd.Flags().StringVarP(&opts.namespaces, "namespaces", "n", "", "Comma-separated namespaces to check: ns1,ns2,ns3 (default: namespace of the context)")
 	cmd.Flags().BoolVarP(&opts.allNamespaces, "all-namespaces", "A", false, "Check every namespace")
+	cmd.Flags().StringVar(&opts.resources, "resources", "", "Comma-separated resources to show and check, as named in the quota (default: all)")
 	cmd.Flags().StringVarP(&opts.output, "output", "o", outputTable, "Output format: table or json")
 	cmd.Flags().Float64Var(&opts.failAbove, "fail-above", 0, "Exit with code 2 if any resource is above this percentage")
 	cmd.Flags().StringVar(&opts.kubeconfig, "kubeconfig", "", "Path to the kubeconfig file (default: $KUBECONFIG, then ~/.kube/config)")
 	cmd.Flags().StringVar(&opts.kubeContext, "context", "", "Kubeconfig context to use (default: current context)")
-	cmd.MarkFlagsOneRequired("namespaces", "all-namespaces")
 	cmd.MarkFlagsMutuallyExclusive("namespaces", "all-namespaces")
 
 	return cmd
 }
 
-func parseNamespaces(value string) ([]string, error) {
-	var namespaces []string
-	for _, namespace := range strings.Split(value, ",") {
-		if namespace = strings.TrimSpace(namespace); namespace != "" {
-			namespaces = append(namespaces, namespace)
+func execute(cmd *cobra.Command, opts options) error {
+	if opts.output != outputTable && opts.output != outputJSON {
+		return fmt.Errorf("invalid --output %q: use %s or %s", opts.output, outputTable, outputJSON)
+	}
+
+	checkThreshold := cmd.Flags().Changed("fail-above")
+	if checkThreshold && (math.IsNaN(opts.failAbove) || opts.failAbove < 0) {
+		return fmt.Errorf("invalid --fail-above %g: use a percentage of 0 or more", opts.failAbove)
+	}
+
+	var namespaces, resources []string
+	var err error
+	if cmd.Flags().Changed("resources") {
+		if resources, err = parseList("resources", opts.resources); err != nil {
+			return err
 		}
 	}
 
-	if len(namespaces) == 0 {
-		return nil, errors.New("no namespace given in --namespaces")
+	useContextNamespace := false
+	switch {
+	case opts.allNamespaces:
+		namespaces = []string{metav1.NamespaceAll}
+	case cmd.Flags().Changed("namespaces"):
+		if namespaces, err = parseList("namespaces", opts.namespaces); err != nil {
+			return err
+		}
+	case checkThreshold:
+		// The context may point to another namespace on a CI runner, and the
+		// check would pass without looking at the intended one.
+		return errors.New("--fail-above needs --namespaces or --all-namespaces")
+	default:
+		useContextNamespace = true
 	}
 
-	return namespaces, nil
+	lister, contextNamespace, err := newLister(opts.kubeconfig, opts.kubeContext)
+	if err != nil {
+		return err
+	}
+	if useContextNamespace {
+		namespaces = []string{contextNamespace}
+	}
+
+	reports, empty, err := collect(cmd.Context(), lister, namespaces)
+
+	var notices, unchecked []string
+	for _, namespace := range empty {
+		message := "no quotas found in " + describeNamespace(namespace)
+		if opts.allNamespaces {
+			notices = append(notices, message)
+		} else {
+			// The API returns an empty list for a namespace that does not
+			// exist, so a typo would pass the check.
+			unchecked = append(unchecked, message)
+		}
+	}
+	if len(resources) > 0 {
+		var unmatched []string
+		reports, unmatched = selectResources(reports, resources, !opts.allNamespaces)
+		unchecked = append(unchecked, unmatched...)
+	}
+	unchecked = append(unchecked, findPending(reports)...)
+
+	if checkThreshold {
+		for _, message := range unchecked {
+			err = errors.Join(err, errors.New(message))
+		}
+	} else {
+		notices = append(notices, unchecked...)
+	}
+
+	if writeErr := write(cmd.OutOrStdout(), cmd.ErrOrStderr(), opts.output, reports, notices); writeErr != nil {
+		return errors.Join(err, fmt.Errorf("writing output: %w", writeErr))
+	}
+
+	if checkThreshold {
+		if exceeded := findExceeded(reports, opts.failAbove); len(exceeded) > 0 {
+			thresholdErr := &thresholdError{limit: opts.failAbove, exceeded: exceeded}
+			if err == nil {
+				return thresholdErr
+			}
+			return errors.Join(err, thresholdErr)
+		}
+	}
+
+	return err
+}
+
+func parseList(flag, value string) ([]string, error) {
+	var items []string
+	for _, item := range strings.Split(value, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			items = append(items, item)
+		}
+	}
+
+	if len(items) == 0 {
+		return nil, fmt.Errorf("--%s is empty", flag)
+	}
+
+	return items, nil
+}
+
+// selectResources keeps only the given resources and drops the quotas left
+// without any. It also describes what matched nothing: resources missing from
+// every quota and, if perNamespace is set, namespaces without any of them.
+func selectResources(reports []quota.Report, resources []string, perNamespace bool) ([]quota.Report, []string) {
+	var (
+		selected   []quota.Report
+		namespaces []string
+		unmatched  []string
+		found      = map[string]bool{}
+		covered    = map[string]bool{}
+	)
+
+	for _, report := range reports {
+		if !slices.Contains(namespaces, report.Namespace) {
+			namespaces = append(namespaces, report.Namespace)
+		}
+
+		report = report.Only(resources)
+		for _, usage := range report.Usages {
+			found[string(usage.Resource)] = true
+		}
+		for _, name := range report.Pending {
+			found[string(name)] = true
+		}
+		if len(report.Usages)+len(report.Pending) > 0 {
+			covered[report.Namespace] = true
+			selected = append(selected, report)
+		}
+	}
+
+	for _, name := range resources {
+		if !found[name] {
+			unmatched = append(unmatched, fmt.Sprintf("resource %q is not in any of the quotas read", name))
+		}
+	}
+	for _, namespace := range namespaces {
+		if perNamespace && !covered[namespace] {
+			unmatched = append(unmatched, fmt.Sprintf("no quota in namespace %q has the resources given in --resources", namespace))
+		}
+	}
+
+	return selected, unmatched
 }
 
 // collect reads the quotas of every namespace and also returns the namespaces
@@ -199,9 +280,9 @@ func collect(ctx context.Context, lister quotaLister, namespaces []string) ([]qu
 	return reports, empty, errors.Join(errs...)
 }
 
-// write prints the reports to out. Notices about empty namespaces and pending
-// quotas go to errOut, so that JSON on stdout stays valid.
-func write(out, errOut io.Writer, format string, reports []quota.Report, empty, pending []string) error {
+// write prints the reports to out. Notices go to errOut, so that JSON on stdout
+// stays valid.
+func write(out, errOut io.Writer, format string, reports []quota.Report, notices []string) error {
 	if format == outputJSON {
 		if err := quota.WriteJSON(out, reports); err != nil {
 			return err
@@ -214,13 +295,8 @@ func write(out, errOut io.Writer, format string, reports []quota.Report, empty, 
 		}
 	}
 
-	for _, namespace := range empty {
-		if _, err := fmt.Fprintf(errOut, "No quotas found in %s\n", describeNamespace(namespace)); err != nil {
-			return err
-		}
-	}
-	for _, message := range pending {
-		if _, err := fmt.Fprintln(errOut, message); err != nil {
+	for _, notice := range notices {
+		if _, err := fmt.Fprintln(errOut, "Notice:", notice); err != nil {
 			return err
 		}
 	}

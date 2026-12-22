@@ -67,3 +67,22 @@ func (u Usage) Percentage() (float64, bool) {
 
 	return u.Used.AsApproximateFloat64() / u.Hard.AsApproximateFloat64() * 100, true
 }
+
+// Only returns a copy of the report limited to the given resource names.
+func (r Report) Only(resources []string) Report {
+	usages, pending := r.Usages, r.Pending
+	r.Usages, r.Pending = nil, nil
+
+	for _, usage := range usages {
+		if slices.Contains(resources, string(usage.Resource)) {
+			r.Usages = append(r.Usages, usage)
+		}
+	}
+	for _, name := range pending {
+		if slices.Contains(resources, string(name)) {
+			r.Pending = append(r.Pending, name)
+		}
+	}
+
+	return r
+}

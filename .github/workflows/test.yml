@@ -41,6 +41,7 @@ jobs:
       run: ./kubectl-resource_quota-linux-amd64 --help
 
   cross-build:
+    needs: test
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

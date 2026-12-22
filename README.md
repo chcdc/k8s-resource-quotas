@@ -31,7 +31,7 @@ tar -xzf "${FILE}.tar.gz"
 sudo install -m 0755 "${FILE}" /usr/local/bin/kubectl-resource_quota
 ```
 
-To build from source, run `make build` with the Go version in `go.mod`.
+To build from source, run `make install` with the Go version in `go.mod`. It copies the binary to the same directory as `go install`; set `INSTALL_DIR` to use another one.
 
 ## Usage
 
@@ -56,12 +56,14 @@ kubectl resource-quota -n prod --fail-above 85   # exit 2 above 85%
 | Code | Meaning |
 |---|---|
 | 0 | All quotas were read and none is above `--fail-above` |
-| 1 | Invalid usage, a namespace could not be read, or `--fail-above` found no quota in a namespace given in `-n` |
+| 1 | Invalid usage, a namespace could not be read, `--fail-above` found no quota in a namespace given in `-n`, or it found a quota whose usage is not computed yet |
 | 2 | At least one resource is above `--fail-above` |
 
 If both 1 and 2 apply, the exit code is 1, because the check is incomplete.
 
 The API returns an empty list for a namespace that does not exist. That is why `--fail-above` treats a missing quota as an error: a typo in the name would otherwise pass. This does not apply to `-A`.
+
+Kubernetes fills in the usage shortly after a quota is created or changed. Until then `--fail-above` exits 1, also with `-A`. Without the flag, the plugin prints a notice and exits 0.
 
 A resource with a hard limit of zero and something in use has no percentage. It shows as `n/a` (`null` in JSON) and always counts as above the limit.
 

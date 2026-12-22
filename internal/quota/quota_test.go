@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"math"
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -106,6 +107,34 @@ services                 1       0      n/a
 		if out.String() != want {
 			t.Fatalf("WriteTable() =\n%s\nwant:\n%s", out.String(), want)
 		}
+	}
+}
+
+func TestNewReportFindsPending(t *testing.T) {
+	list := func(value string) corev1.ResourceList {
+		return corev1.ResourceList{"pods": resource.MustParse(value)}
+	}
+	tests := []struct {
+		name   string
+		status corev1.ResourceQuotaStatus
+		want   []corev1.ResourceName
+	}{
+		{"computed", corev1.ResourceQuotaStatus{Hard: list("10"), Used: list("0")}, nil},
+		{"empty status", corev1.ResourceQuotaStatus{}, []corev1.ResourceName{"pods"}},
+		{"no usage", corev1.ResourceQuotaStatus{Hard: list("10")}, []corev1.ResourceName{"pods"}},
+		{"limit changed", corev1.ResourceQuotaStatus{Hard: list("20"), Used: list("0")}, []corev1.ResourceName{"pods"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report := NewReport(&corev1.ResourceQuota{
+				Spec:   corev1.ResourceQuotaSpec{Hard: list("10")},
+				Status: tt.status,
+			})
+			if !slices.Equal(report.Pending, tt.want) {
+				t.Errorf("Pending = %v, want %v", report.Pending, tt.want)
+			}
+		})
 	}
 }
 

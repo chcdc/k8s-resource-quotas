@@ -74,7 +74,8 @@ func newRootCmd() *cobra.Command {
 Exit codes:
   0  all quotas were read and none is above --fail-above
   1  invalid usage, a namespace could not be read, or --fail-above
-     found no quota in a namespace given in --namespaces
+     found no quota in a namespace given in --namespaces, or a quota
+     whose usage is not computed yet
   2  at least one resource is above --fail-above`,
 		Example: `  kubectl resource-quota -n team-a,team-b
   kubectl resource-quota -A -o json
@@ -118,7 +119,14 @@ Exit codes:
 				}
 				empty = nil
 			}
-			if writeErr := write(cmd.OutOrStdout(), cmd.ErrOrStderr(), opts.output, reports, empty); writeErr != nil {
+			pending := findPending(reports)
+			if checkThreshold {
+				for _, message := range pending {
+					err = errors.Join(err, errors.New(message))
+				}
+				pending = nil
+			}
+			if writeErr := write(cmd.OutOrStdout(), cmd.ErrOrStderr(), opts.output, reports, empty, pending); writeErr != nil {
 				return errors.Join(err, fmt.Errorf("writing output: %w", writeErr))
 			}
 
@@ -191,9 +199,9 @@ func collect(ctx context.Context, lister quotaLister, namespaces []string) ([]qu
 	return reports, empty, errors.Join(errs...)
 }
 
-// write prints the reports to out. Notices about empty namespaces go to errOut,
-// so that JSON on stdout stays valid.
-func write(out, errOut io.Writer, format string, reports []quota.Report, empty []string) error {
+// write prints the reports to out. Notices about empty namespaces and pending
+// quotas go to errOut, so that JSON on stdout stays valid.
+func write(out, errOut io.Writer, format string, reports []quota.Report, empty, pending []string) error {
 	if format == outputJSON {
 		if err := quota.WriteJSON(out, reports); err != nil {
 			return err
@@ -211,8 +219,33 @@ func write(out, errOut io.Writer, format string, reports []quota.Report, empty [
 			return err
 		}
 	}
+	for _, message := range pending {
+		if _, err := fmt.Fprintln(errOut, message); err != nil {
+			return err
+		}
+	}
 
 	return nil
+}
+
+// findPending describes every quota whose usage is not computed yet. The quota
+// controller fills it in shortly after a quota is created or changed.
+func findPending(reports []quota.Report) []string {
+	var pending []string
+	for _, report := range reports {
+		if len(report.Pending) == 0 {
+			continue
+		}
+
+		names := make([]string, 0, len(report.Pending))
+		for _, name := range report.Pending {
+			names = append(names, string(name))
+		}
+		pending = append(pending, fmt.Sprintf("quota %s/%s: usage not computed yet for %s",
+			report.Namespace, report.Name, strings.Join(names, ", ")))
+	}
+
+	return pending
 }
 
 // findExceeded describes every usage above the limit. Using a resource whose

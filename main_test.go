@@ -139,6 +139,8 @@ func TestCommandOutputAndExitCodes(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/resourcequotas", "/api/v1/namespaces/a/resourcequotas":
 			items = item
+		case "/api/v1/namespaces/new/resourcequotas":
+			items = `{"metadata":{"name":"q","namespace":"new"},"spec":{"hard":{"pods":"10"}}}`
 		case "/api/v1/namespaces/bad/resourcequotas":
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -158,6 +160,9 @@ func TestCommandOutputAndExitCodes(t *testing.T) {
 		{"no quotas", []string{"-n", "empty"}, 0, 0},
 		{"threshold without quota", []string{"-n", "empty", "--fail-above", "95"}, exitError, 0},
 		{"missing quota wins over threshold", []string{"-n", "empty,a", "--fail-above", "50"}, exitError, 1},
+		{"pending quota without threshold", []string{"-n", "new"}, 0, 1},
+		{"pending quota with threshold", []string{"-n", "new", "--fail-above", "95"}, exitError, 1},
+		{"pending quota wins over threshold", []string{"-n", "new,a", "--fail-above", "50"}, exitError, 2},
 		{"at the threshold", []string{"-A", "--fail-above", "90"}, 0, 1},
 		{"above the threshold", []string{"-A", "--fail-above", "89.9"}, exitQuotaExceeded, 1},
 		{"zero threshold", []string{"-A", "--fail-above", "0"}, exitQuotaExceeded, 1},

@@ -2,6 +2,7 @@
 package quota
 
 import (
+	"slices"
 	"sort"
 
 	corev1 "k8s.io/api/core/v1"
@@ -13,6 +14,9 @@ type Report struct {
 	Name      string
 	Namespace string
 	Usages    []Usage
+	// Pending lists the resources whose usage Kubernetes has not computed yet
+	// for the current spec. Their usages are missing or outdated.
+	Pending []corev1.ResourceName
 }
 
 // Usage compares what is used of a resource with its hard limit.
@@ -22,7 +26,7 @@ type Usage struct {
 	Hard     resource.Quantity
 }
 
-// NewReport builds a Report with usages sorted by resource name.
+// NewReport builds a Report with usages and pending resources sorted by name.
 func NewReport(rq *corev1.ResourceQuota) Report {
 	report := Report{
 		Name:      rq.Name,
@@ -41,6 +45,15 @@ func NewReport(rq *corev1.ResourceQuota) Report {
 	sort.Slice(report.Usages, func(i, j int) bool {
 		return report.Usages[i].Resource < report.Usages[j].Resource
 	})
+
+	for name, want := range rq.Spec.Hard {
+		hard, hasHard := rq.Status.Hard[name]
+		_, hasUsed := rq.Status.Used[name]
+		if !hasHard || !hasUsed || hard.Cmp(want) != 0 {
+			report.Pending = append(report.Pending, name)
+		}
+	}
+	slices.Sort(report.Pending)
 
 	return report
 }

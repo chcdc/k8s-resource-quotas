@@ -1,6 +1,8 @@
 BINARY_NAME=kubectl-resource_quota
 VERSION?=$(shell git describe --tags --always --dirty)
 LDFLAGS=-ldflags "-X main.version=${VERSION}"
+# Same directory as "go install".
+INSTALL_DIR?=$(or $(shell go env GOBIN),$(shell go env GOPATH)/bin)
 PLATFORMS=linux-amd64 darwin-amd64 darwin-arm64 windows-amd64
 
 .PHONY: build build-all clean install test lint deps fmt staticcheck check
@@ -15,7 +17,8 @@ build-%:
 	GOOS=$(word 1,$(subst -, ,$*)) GOARCH=$(word 2,$(subst -, ,$*)) go build ${LDFLAGS} -o ${BINARY_NAME}-$*$(if $(filter windows-%,$*),.exe) .
 
 install: build
-	cp ${BINARY_NAME} ${GOPATH}/bin/
+	mkdir -p "${INSTALL_DIR}"
+	cp ${BINARY_NAME} "${INSTALL_DIR}/"
 
 clean:
 	rm -f ${BINARY_NAME}*

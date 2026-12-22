@@ -19,7 +19,7 @@ It reads the current usage from the cluster. It does not read manifests or predi
 
 Download the archive for your platform from the [releases page](https://github.com/chcdc/k8s-resource-quotas/releases), extract it, and put the binary in your `PATH` as `kubectl-resource_quota`. The underscore matters: kubectl splits plugin names on dashes, and accepts the underscore as a dash in the command.
 
-On Linux amd64, from v0.2.0 on:
+On Linux, from v0.2.0 on (for ARM, use `linux-arm64` in `FILE`):
 
 ```bash
 VERSION=v0.2.0

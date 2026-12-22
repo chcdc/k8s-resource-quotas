@@ -3,7 +3,7 @@ VERSION?=$(shell git describe --tags --always --dirty)
 LDFLAGS=-ldflags "-X main.version=${VERSION}"
 # Same directory as "go install".
 INSTALL_DIR?=$(or $(shell go env GOBIN),$(shell go env GOPATH)/bin)
-PLATFORMS=linux-amd64 darwin-amd64 darwin-arm64 windows-amd64
+PLATFORMS=linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64
 
 .PHONY: build build-all clean install test lint deps fmt staticcheck check
 
@@ -12,9 +12,10 @@ build:
 
 build-all: $(addprefix build-,${PLATFORMS})
 
-# build-<os>-<arch>, for example build-linux-amd64
+# build-<os>-<arch>, for example build-linux-amd64. Without cgo the Linux
+# binaries are static and also run on Alpine.
 build-%:
-	GOOS=$(word 1,$(subst -, ,$*)) GOARCH=$(word 2,$(subst -, ,$*)) go build ${LDFLAGS} -o ${BINARY_NAME}-$*$(if $(filter windows-%,$*),.exe) .
+	CGO_ENABLED=0 GOOS=$(word 1,$(subst -, ,$*)) GOARCH=$(word 2,$(subst -, ,$*)) go build ${LDFLAGS} -o ${BINARY_NAME}-$*$(if $(filter windows-%,$*),.exe) .
 
 install: build
 	mkdir -p "${INSTALL_DIR}"

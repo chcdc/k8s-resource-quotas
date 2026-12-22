@@ -5,6 +5,11 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  # Called by release.yml.
+  workflow_call:
+
+permissions:
+  contents: read
 
 # A new push cancels the run it replaces.
 concurrency:
@@ -34,6 +39,9 @@ jobs:
     - name: Run staticcheck
       run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 
+    - name: Check for known vulnerabilities
+      run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
     - name: Build
       run: make build-linux-amd64
 
@@ -42,11 +50,13 @@ jobs:
 
   cross-build:
     needs: test
+    # The release workflow builds every platform itself.
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        platform: [ darwin-amd64, darwin-arm64, windows-amd64 ]
+        platform: [ linux-arm64, darwin-amd64, darwin-arm64, windows-amd64 ]
     steps:
     - uses: actions/checkout@v7
 

@@ -8,11 +8,13 @@ on:
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     
     - name: Set up Go
-      uses: actions/setup-go@v4
+      uses: actions/setup-go@v7
       with:
         go-version-file: go.mod
     
@@ -25,10 +27,11 @@ jobs:
         make build-all VERSION=${{ steps.version.outputs.VERSION }}
         
         # Create archives for each platform
-        tar -czf kubectl-resource_quota-linux-amd64.tar.gz kubectl-resource_quota-linux-amd64
-        tar -czf kubectl-resource_quota-darwin-amd64.tar.gz kubectl-resource_quota-darwin-amd64
-        tar -czf kubectl-resource_quota-darwin-arm64.tar.gz kubectl-resource_quota-darwin-arm64
-        zip kubectl-resource_quota-windows-amd64.zip kubectl-resource_quota-windows-amd64.exe
+        tar -czf kubectl-resource_quota-linux-amd64.tar.gz kubectl-resource_quota-linux-amd64 LICENSE
+        tar -czf kubectl-resource_quota-linux-arm64.tar.gz kubectl-resource_quota-linux-arm64 LICENSE
+        tar -czf kubectl-resource_quota-darwin-amd64.tar.gz kubectl-resource_quota-darwin-amd64 LICENSE
+        tar -czf kubectl-resource_quota-darwin-arm64.tar.gz kubectl-resource_quota-darwin-arm64 LICENSE
+        zip kubectl-resource_quota-windows-amd64.zip kubectl-resource_quota-windows-amd64.exe LICENSE
     
     - name: Generate checksums
       run: |
@@ -36,7 +39,7 @@ jobs:
         cat checksums.txt
     
     - name: Create Release
-      uses: softprops/action-gh-release@v1
+      uses: softprops/action-gh-release@v3
       with:
         files: |
           kubectl-resource_quota-*.tar.gz

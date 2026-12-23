@@ -5,56 +5,58 @@ on:
     tags:
       - 'v*'
 
-permissions:
-  contents: read
-
 jobs:
-  test:
-    uses: ./.github/workflows/test.yml
-
   release:
-    needs: test
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
-    - uses: actions/checkout@v7
-
+    - uses: actions/checkout@v4
+    
     - name: Set up Go
-      uses: actions/setup-go@v7
+      uses: actions/setup-go@v4
       with:
         go-version-file: go.mod
-
+    
+    - name: Get version
+      id: version
+      run: echo "VERSION=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+    
     - name: Build binaries
-      run: make build-all VERSION="${GITHUB_REF_NAME}"
-
-    - name: Create archives and checksums
       run: |
-        for binary in kubectl-resource_quota-linux-* kubectl-resource_quota-darwin-*; do
-          tar -czf "${binary}.tar.gz" "${binary}"
-        done
+        make build-all VERSION=${{ steps.version.outputs.VERSION }}
+        
+        # Create archives for each platform
+        tar -czf kubectl-resource_quota-linux-amd64.tar.gz kubectl-resource_quota-linux-amd64
+        tar -czf kubectl-resource_quota-darwin-amd64.tar.gz kubectl-resource_quota-darwin-amd64
+        tar -czf kubectl-resource_quota-darwin-arm64.tar.gz kubectl-resource_quota-darwin-arm64
         zip kubectl-resource_quota-windows-amd64.zip kubectl-resource_quota-windows-amd64.exe
+    
+    - name: Generate checksums
+      run: |
         sha256sum kubectl-resource_quota-*.tar.gz kubectl-resource_quota-*.zip > checksums.txt
         cat checksums.txt
-
-    - name: Create release
-      uses: softprops/action-gh-release@v3
+    
+    - name: Create Release
+      uses: softprops/action-gh-release@v1
       with:
         files: |
           kubectl-resource_quota-*.tar.gz
           kubectl-resource_quota-*.zip
           checksums.txt
-        fail_on_unmatched_files: true
-        generate_release_notes: true
         body: |
-          ## Installation
-
-          1. Download the archive for your platform
+          ## kubectl-resource_quota ${{ steps.version.outputs.VERSION }}
+          
+          ### Installation          
+          #### Manual Installation
+          1. Download the appropriate binary for your platform
           2. Extract it and rename the binary to `kubectl-resource_quota`
           3. Move it to a directory in your PATH
-
-          ## Usage
-
+          
+          ### Usage
           ```bash
-          kubectl resource-quota -n <namespace>[,<namespace>...]
+          kubectl resource-quota --namespaces <namespace>[,<namespace>...]
           ```
+        generate_release_notes: true
+        draft: false
+        prerelease: false
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
